@@ -1,0 +1,99 @@
+name: service-contour
+
+networks:
+  network-eisuks:
+    name: eisuks
+    external: true
+
+services:
+  redis:
+    image: redis:6.2.3-alpine
+    container_name: redis
+    restart: always
+    volumes:
+      - redis_config:/usr/local/etc/redis/redis.conf
+      - redis_data:/data
+    networks:
+      - network-eisuks
+    ports:
+      - 6379:6379
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  db:
+    image: postgres:latest
+    container_name: db
+    restart: always
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: [ "CMD", "sh", "-c", "pg_isready -U admin && psql -U admin -c 'SELECT 1'" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    environment:
+      POSTGRES_PASSWORD: admin12345!
+      POSTGRES_USER: admin
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    networks:
+      - network-eisuks
+    depends_on:
+      - redis
+
+  conductor-server:
+    environment:
+      - CONFIG_PROP=eisuks.properties
+      - CONDUCTOR_ADDITIONAL_MODULES=com.netflix.conductor.kafka.KafkaModule
+      - conductor.db.type=redis_standalone
+      - conductor.queue.type=redis_standalone
+      - conductor.redis.hosts=redis:6379:us-east-1c
+      - conductor.redis-lock.serverAddress=redis://redis:6379
+      - conductor.redis.taskDefCacheRefreshInterval=1
+      - conductor.redis.workflowNamespacePrefix=conductor
+      - conductor.redis.queueNamespacePrefix=conductor_queues
+      - conductor.workflow-execution-lock.type=redis
+      - conductor.app.workflowExecutionLockEnabled=true
+      - conductor.app.lockTimeToTry=500
+      - conductor.app.systemTaskWorkerThreadCount=20
+      - conductor.app.systemTaskMaxPollCount=20
+      - conductor.indexing.enabled=false
+      - conductor.kafka-publish.producer.bootstrap.servers=kafka:9092
+      - JAVA_OPTS=-Dpolyglot.engine.WarnInterpreterOnly=false
+      - loadSample=false
+    image: eisuks-conductor
+    container_name: conductor-server
+    restart: always
+    build:
+      context: ../
+      dockerfile: docker/server/Dockerfile
+      args:
+        YARN_OPTS: ${YARN_OPTS}
+    networks:
+      - network-eisuks
+    ports:
+      - 8081:8080
+      - 8127:5000
+    healthcheck:
+      test: [ "CMD", "curl", "-I", "-XGET", "http://localhost:8080/health" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      redis:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "1k"
+        max-file: "3"
+
+volumes:
+  redis_config:
+  redis_data:
+  postgres_data:

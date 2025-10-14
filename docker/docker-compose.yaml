@@ -1,69 +1,195 @@
-version: '2.3'
+name: mvp
+
+networks:
+#   apps:
+#     driver: bridge
+  network-eisuks:
+    name: eisuks
+    external: true
 
 services:
+
+  redis:
+    image: redis:6.2.3-alpine
+    container_name: redis
+    restart: always
+    volumes:
+      - ./volumes/redis.conf:/usr/local/etc/redis/redis.conf
+    networks:
+      # - apps
+      - network-eisuks
+    ports:
+      - 6379:6379
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  db:
+    image: postgres:latest
+    container_name: db
+    restart: always
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: [ "CMD", "sh", "-c", "pg_isready -U admin && psql -U admin -c 'SELECT 1'" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    environment:
+      POSTGRES_PASSWORD: admin12345!
+      POSTGRES_USER: admin
+    # volumes:
+    #   - ./volumes/pgdata:/var/lib/postgresql/data
+    networks:
+      # - apps
+      - network-eisuks
+    depends_on:
+      - redis
+
+  kafka:
+    image: bitnami/kafka:latest
+    container_name: kafka
+    restart: always
+    ports:
+      - '9092:9092'
+      - '9094:9094'
+    healthcheck:
+      test: [ "CMD", "kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    environment:
+      - KAFKA_CFG_NODE_ID=0
+      - KAFKA_CFG_PROCESS_ROLES=controller,broker
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@kafka:9093
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CFG_INTER_BROKER_LISTENER_NAME=PLAINTEXT
+      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
+      - KAFKA_CFG_MESSAGE_MAX_BYTES=4194304
+    depends_on:
+      - db
+    networks:
+      # - apps
+      - network-eisuks
+    profiles:
+      - off
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    ports:
+      - '9080:8080'
+    healthcheck:
+      test: [ "CMD-SHELL", "wget --spider -q http://localhost:8080/actuator/health || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: always
+    container_name: kafka-ui
+    environment:
+      - KAFKA_CLUSTERS_0_NAME= local
+      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS= kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      # - apps
+      - network-eisuks
+    profiles:
+      - off
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.11
+    container_name: elasticsearch
+    restart: always
+    environment:
+      - "ES_JAVA_OPTS=-Xms512m -Xmx1024m"
+      - xpack.security.enabled=false
+      - discovery.type=single-node
+    volumes:
+      - ./volumes/esdata-conductor:/usr/share/elasticsearch/data
+    networks:
+      # - apps
+      - network-eisuks
+    ports:
+      - 9200:9200
+    healthcheck:
+      test: curl http://localhost:9200/_cluster/health -o /dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "1k"
+        max-file: "3"
+    depends_on:
+      - kafka-ui
+    profiles:
+      - off
+
   conductor-server:
     environment:
-      - CONFIG_PROP=config-redis.properties
+      # - CONFIG_PROP=config-redis.properties
+      - CONFIG_PROP=config-kafka.properties
+      - CONDUCTOR_ADDITIONAL_MODULES=com.netflix.conductor.kafka.KafkaModule
+      - conductor.db.type=redis_standalone
+      - conductor.queue.type=redis_standalone
+      - conductor.redis.hosts=redis:6379:us-east-1c
+      - conductor.redis-lock.serverAddress=redis://redis:6379
+      - conductor.redis.taskDefCacheRefreshInterval=1
+      - conductor.redis.workflowNamespacePrefix=conductor
+      - conductor.redis.queueNamespacePrefix=conductor_queues
+      - conductor.workflow-execution-lock.type=redis
+      - conductor.app.workflowExecutionLockEnabled=true
+      - conductor.app.lockTimeToTry=500
+      - conductor.app.systemTaskWorkerThreadCount=20
+      - conductor.app.systemTaskMaxPollCount=20
+      # - conductor.indexing.enabled=true
+      - conductor.indexing.enabled=false
+      # - conductor.elasticsearch.url=http://elasticsearch:9200
+      # - conductor.elasticsearch.url=http://opensearch:9200
+      # - conductor.elasticsearch.indexName=conductor
+      # - conductor.elasticsearch.version=7
+      # - conductor.elasticsearch.clusterHealthColor=yellow
+      - conductor.kafka-publish.producer.bootstrap.servers=kafka:9092
       - JAVA_OPTS=-Dpolyglot.engine.WarnInterpreterOnly=false
+      - loadSample=false
     image: conductor:server
     container_name: conductor-server
+    restart: always
     build:
       context: ../
       dockerfile: docker/server/Dockerfile
       args:
         YARN_OPTS: ${YARN_OPTS}
     networks:
-      - internal
+      # - apps
+      - network-eisuks
     ports:
-      - 8080:8080
+      - 8081:8080
       - 8127:5000
     healthcheck:
-      test: ["CMD", "curl","-I" ,"-XGET", "http://localhost:8080/health"]
-      interval: 60s
-      timeout: 30s
-      retries: 12
-    links:
-      - conductor-elasticsearch:es
-      - conductor-redis:rs
+      test: [ "CMD", "curl", "-I", "-XGET", "http://localhost:8080/health" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
     depends_on:
-      conductor-elasticsearch:
+      # elasticsearch:
+      #   condition: service_healthy
+      redis:
         condition: service_healthy
-      conductor-redis:
-        condition: service_healthy
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "1k"
-        max-file: "3"
-
-  conductor-redis:
-    image: redis:6.2.3-alpine
-    volumes:
-      - ../server/config/redis.conf:/usr/local/etc/redis/redis.conf
-    networks:
-      - internal
-    ports:
-      - 7379:6379
-    healthcheck:
-      test: [ "CMD", "redis-cli","ping" ]
-
-  conductor-elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.11
-    environment:
-      - "ES_JAVA_OPTS=-Xms512m -Xmx1024m"
-      - xpack.security.enabled=false
-      - discovery.type=single-node
-    volumes:
-      - esdata-conductor:/usr/share/elasticsearch/data
-    networks:
-      - internal
-    ports:
-      - 9201:9200
-    healthcheck:
-      test: curl http://localhost:9200/_cluster/health -o /dev/null
-      interval: 5s
-      timeout: 5s
-      retries: 12
+      # kafka:
+      #   condition: service_healthy
     logging:
       driver: "json-file"
       options:
@@ -73,6 +199,3 @@ services:
 volumes:
   esdata-conductor:
     driver: local
-
-networks:
-  internal:
