@@ -11,8 +11,8 @@ services:
     container_name: redis
     restart: always
     volumes:
-      - redis_config:/usr/local/etc/redis/redis.conf
-      - redis_data:/data
+      - redis_config-volume:/usr/local/etc/redis/redis.conf
+      - redis-data-volume:/data
     networks:
       - network-eisuks
     ports:
@@ -24,29 +24,26 @@ services:
       retries: 5
       start_period: 5s
 
-  db:
-    image: postgres:latest
-    container_name: db
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.11
+    container_name: elasticsearch
     restart: always
-    ports:
-      - "5432:5432"
-    healthcheck:
-      test: [ "CMD", "sh", "-c", "pg_isready -U admin && psql -U admin -c 'SELECT 1'" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
     environment:
-      POSTGRES_PASSWORD: admin12345!
-      POSTGRES_USER: admin
+      - "ES_JAVA_OPTS=-Xms512m -Xmx1024m"
+      - xpack.security.enabled=false
+      - discovery.type=single-node
     volumes:
-      - postgres_data:/var/lib/postgresql
+      - elasticsearch-volume:/usr/share/elasticsearch/data
     networks:
       - network-eisuks
-    depends_on:
-      - redis
-    profiles:
-      - off
+    ports:
+      - 9200:9200
+    healthcheck:
+      test: curl http://localhost:9200/_cluster/health -o /dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   conductor-server:
     environment:
@@ -82,6 +79,6 @@ services:
         max-file: "3"
 
 volumes:
-  redis_config:
-  redis_data:
-  postgres_data:
+  redis_config-volume:
+  redis-data-volume:
+  elasticsearch-volume:
